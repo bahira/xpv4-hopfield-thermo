@@ -262,6 +262,10 @@ static void hopfield_step_xpv4(const Hopfield1M *hm, const float *Q, float beta,
             }
             thresh=m_best-delta_cut; thresh_l2=m_best-(delta_cut+7.0f); thresh_zero=m_best-21.0f;
 #endif
+#ifdef XP_EXACT
+            /* Exact mode: only gross-grain/skip where 256*exp(ub-m) < 2e-7, i.e. provably negligible. */
+            thresh = thresh_l2 = thresh_zero = m_best - 21.0f;
+#endif
             if(getenv("HOPDBG")) fprintf(stderr,"[dbg] beta=%.2f m_best=%.3f th=%.3f th2=%.3f th0=%.3f\n",beta,m_best,thresh,thresh_l2,thresh_zero);
         }
         float m=-1e30f; double l=0, esum=0; float acc[64]={0};
@@ -289,7 +293,7 @@ static void hopfield_step_xpv4(const Hopfield1M *hm, const float *Q, float beta,
                 if((ub_box<ub_ball?ub_box:ub_ball) < thresh){
                     float s=l2_s+ln16;
                     if(s>m){float al=(l==0)?0:expf(m-s);avx2_scale_accum_i8(acc,al,&hm->l2_i8[g*64],hm->l2_sc[g]);l=l*(double)al+1;esum=esum*(double)al+(double)(-l2_s/beta);m=s;}
-                    else{float w=expf(m-s);avx2_accum_i8(acc,&hm->l2_i8[g*64],hm->l2_sc[g]);l+=w;esum+=(double)w*(double)(-l2_s/beta);}
+                    else{float w=expf(s-m);avx2_accum_i8(acc,&hm->l2_i8[g*64],hm->l2_sc[g]);l+=w;esum+=(double)w*(double)(-l2_s/beta);}
                 } else {
                     ck++; __m256 scale_v=_mm256_set1_ps(base_mult*csc); int bt=g*16;
                     __m128i d0=avx2_i8_dot4(pq.q0,pq.q1,pq.q2,pq.q3,&hm->k_i8[(bt+0)*64]);

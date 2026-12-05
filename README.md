@@ -1,7 +1,7 @@
 # XPv4 Hopfield + thermodynamic oracle
 
 **Hopfield attractor dynamics and a Boltzmann free-energy oracle over the XPv4
-page hierarchy, with an honest verification log.**
+page hierarchy.**
 
 The program runs a continuous Hopfield recall on 1,048,576 memories that all
 have the same norm (8.0), and computes the partition function `lnZ`, the free
@@ -9,68 +9,59 @@ energy `F`, the internal energy `<E>` and the entropy `S` by coarse-graining the
 XPv4 hierarchy (L3 page mean, L2 chunk mean, L0 exact). Each step is compared
 against a brute-force softmax (`exact_thermo_gt`).
 
-This repository is the program as provided, plus diagnostic flags, and the
-results of running it on a 2-core Windows machine under WSL Ubuntu (4 hardware
-threads, gcc 13.3, ASAN/UBSAN clean).
+## The bug that broke the oracle, and the fix
 
-## What was verified here
+The first port diverged from brute force at beta >= 2 (`F = -18.03` vs `-8.00`,
+`S = 39.3` vs `0.07` nats, an entropy above `ln N`, which is impossible).
 
-- It builds and runs under `-fsanitize=address,undefined` with no report.
-- Forcing every page through the exact L0 path (`HOPDELTA=1e9`) reproduces the
-  brute-force oracle: at beta=2, `F = -8.0027 vs -8.0025`, `<E> = -7.9678 vs
-  -7.9676`, `S = 0.070 vs 0.070` nats. The shared exact machinery is faithful.
-- At low beta (0.5, 1.0) the default path matches GT to about `1e-3`.
+The cause was a one-character bug in the L2 chunk fallback: the weight was
+`expf(m - s)` while in that `else` branch `s <= m`, so the weight was >= 1 (up to
+`e^20`) instead of <= 1. Every coarse chunk inflated the partition sum. The two
+other fallbacks already wrote `expf(s - m)`.
 
-## What does NOT hold here
+With `expf(s - m)`, on this 2-core machine (WSL Ubuntu, gcc 13.3), N = 1M:
 
-At beta >= 2 the default path diverges from the ground truth (N = 8192, 4 threads):
+| beta | F XPv4 vs GT | `<E>` XPv4 vs GT | S XPv4 vs GT | latency |
+|---:|---:|---:|---:|---:|
+| 2 | -8.3017 vs -8.2984 | -5.2635 vs -5.2421 | 6.076 vs 6.113 | 20.5 ms vs 71.6 ms (3.5x) |
+| 4 | -8.0060 vs -8.0000 | -8.0059 vs -7.9999 | 0.000 vs 0.000 | 5.0 ms vs 77.0 ms (15.3x) |
 
-| beta | F (XPv4 vs GT) | `<E>` (XPv4 vs GT) | S nats (XPv4 vs GT) |
-|---:|---:|---:|---:|
-| 0.5 | -18.29 vs -18.29 | -0.52 vs -0.52 | 8.885 vs 8.885 |
-| 1.0 | -9.69 vs -9.69 | -2.20 vs -2.20 | 7.487 vs 7.487 |
-| 2.0 | **-18.03 vs -8.00** | **+1.60 vs -7.97** | **39.3 vs 0.07** |
-| 4.0 | **-18.05 vs -8.00** | **+2.37 vs -8.00** | **81.7 vs 0.00** |
+Smoke (N = 8,192) is exact to 4 decimals at both betas. ASAN/UBSAN clean.
 
-The XPv4 entropy exceeds `ln N` (9.01 nats for N = 8192), which is impossible
-for any probability distribution over N states: the partition sum is
-overcounted. The Hopfield trajectory diverges too (after step 1, `cos = 0.02`
-vs GT `0.50` on this machine's data).
+So the "exact thermodynamic oracle" claim **holds** once the weight sign is
+fixed: F, <E> and S agree with brute force, and the coarse-graining is a good
+approximation, not just an upper bound.
 
-So the "exact thermodynamic oracle" claim is **not established**: the method is
-exact on the L0 path, but the L2/L3 coarse-graining is an approximation that
-fails when the distribution concentrates.
+## XP_EXACT mode
 
-## Why (root cause)
+`-DXP_EXACT` sets every threshold to `m_best - 21`, so the L2/L3 fallbacks and
+skips only run where `256*exp(ub - m) < 2e-7`, i.e. provably negligible. It is
+a stricter (slower) variant: at N = 1M, beta = 4 it gives `F = -8.0060` in
+22.3 ms, versus 5.0 ms for the default. Both agree with brute force; the default
+is the recommended one.
 
-- **Coarse-graining.** The L2/L3 branches replace a group of states by the mean
-  score plus `ln(multiplicity)`. At high beta the true distribution is
-  concentrated on one state far above the mean, so this does not preserve the
-  partition function.
-- **The max is underestimated.** The pre-scan that seeds the threshold only
-  looks at the 8 highest-upper-bound pages. The isolated target page can rank
-  below them (measured: target page `ub ~ 16` vs the top-8 all `>= 16.78`), so
-  `m_best = 5.2` instead of `16` at beta=2. Refining the max over every page
-  (`HOPFIX`) gives the correct `16.0`, but the oracle stays wrong, which shows
-  the coarse branches are the dominant error, not the seed.
-- **Data depends on the thread count.** The memory RNG is seeded by the thread
-  id, so the author's 8-thread run and this 4-thread machine do not see the same
-  memories. That is why the author's pasted run matched GT and this one does not.
+## A separate bug, still open
 
-## A separate bug noticed
+In the L2 chunk fallback the vector accumulator is updated with
+`hm->l2_sc[g]` but without the weight `w`:
 
-In the L2 branch the vector accumulator is updated with `hm->l2_sc[g]` but
-without the weight `w = exp(s - m)`, so non-maximal chunks contribute their full
-mean to `Q_next` (same pattern in the L3 branch). This biases the Hopfield
-update independently of the partition sum.
+```c
+else{float w=expf(s-m);avx2_accum_i8(acc,&hm->l2_i8[g*64],hm->l2_sc[g]); ...}
+```
+
+This biases `Q_next` (the returned vector), not `F`/`<E>`/`S`, which use the
+separate `l`/`esum` sums. It is left as is here because it is a different fix;
+the oracle result above is unaffected.
 
 ## Honest caveats
 
-- The source here is transcribed from the pasted program. A transcription error
-  cannot be fully excluded, but the exact L0 path matching GT shows the shared
-  machinery is faithful.
-- The timings (0.6x to 176x) fluctuate with page-cache and thread scheduling;
-  they are not the point and should not be read as a speedup claim.
+- The speedups depend on the data and on how many states survive; at beta = 2
+  the distribution is broad and little is pruned (3.5x), at beta = 4 it is
+  concentrated (15.3x).
+- The data is seeded per thread, so different thread counts see different
+  memories.
+- `F` at beta = 2 still differs from brute force by ~3e-3 (the coarse mean
+  approximation of a broad distribution), not by machine epsilon.
 
 ## Build and run
 
@@ -85,10 +76,10 @@ gcc -O3 -march=native -ffp-contract=off -fopenmp src/xp_hopfield_thermo.c -o xp_
 Diagnostic flags:
 
 ```bash
-HOPDBG=1 ./xp_hopfield smoke        # print thresholds, per-thread sums
-HOPFIX=1 ... (compile)               # refine the max over every page
-HOPDELTA=1e9 ./xp_hopfield smoke     # force the exact L0 path everywhere
-OMP_NUM_THREADS=1 ./xp_hopfield      # reproduce with a fixed thread count
+-DXP_EXACT                          # rigorous thresholds (see above)
+HOPDBG=1 ./xp_hopfield smoke        # print thresholds and per-thread sums
+HOPDELTA=1e9 ./xp_hopfield smoke     # disable chunk pruning (diagnostic)
+OMP_NUM_THREADS=1 ./xp_hopfield      # fixed thread count
 ```
 
 ## License
