@@ -293,7 +293,7 @@ static void hopfield_step_xpv4(const Hopfield1M *hm, const float *Q, float beta,
                 if((ub_box<ub_ball?ub_box:ub_ball) < thresh){
                     float s=l2_s+ln16;
                     if(s>m){float al=(l==0)?0:expf(m-s);avx2_scale_accum_i8(acc,al,&hm->l2_i8[g*64],hm->l2_sc[g]);l=l*(double)al+1;esum=esum*(double)al+(double)(-l2_s/beta);m=s;}
-                    else{float w=expf(s-m);avx2_accum_i8(acc,&hm->l2_i8[g*64],hm->l2_sc[g]);l+=w;esum+=(double)w*(double)(-l2_s/beta);}
+                    else{float w=expf(s-m);avx2_accum_i8(acc,&hm->l2_i8[g*64],w*hm->l2_sc[g]);l+=w;esum+=(double)w*(double)(-l2_s/beta);}
                 } else {
                     ck++; __m256 scale_v=_mm256_set1_ps(base_mult*csc); int bt=g*16;
                     __m128i d0=avx2_i8_dot4(pq.q0,pq.q1,pq.q2,pq.q3,&hm->k_i8[(bt+0)*64]);
@@ -408,11 +408,12 @@ int main(int argc, char **argv){
         memcpy(Q_gt, Q_gt_next, 256);
         memcpy(Q_ph, Q_ph_next, 256);
 
-        printf("  Step %d (beta=%.1f): XPv4=%.3fms (vs GT %.2fms, %.1fx) | ck=%5d/%d | cos_Attractor: XPv4=%.5f GT=%.5f PHOTON=%.4f | S=%.2f nats\n",
+        printf("  Step %d (beta=%.1f): XPv4=%.3fms (vs GT %.2fms, %.1fx) | ck=%5d/%d | cos_Attractor: XPv4=%.5f GT=%.5f PHOTON=%.4f | Qnext_cos(XP,GT)=%.5f | S=%.2f nats\n",
                step+1, betas[step], dt_xp, dt_gt, dt_gt/dt_xp, ck, hm.M2,
                cosine_sim(Q_cur, &M[target_idx*64]),
                cosine_sim(Q_gt, &M[target_idx*64]),
-               cosine_sim(Q_ph, &M[target_idx*64]), S_xp);
+               cosine_sim(Q_ph, &M[target_idx*64]),
+               cosine_sim(Q_cur, Q_gt), S_xp);
     }
     printf("TOTAL 5-STEP CONVERGENCE: XPv4 = %.3f ms vs Exact Brute-Force = %.2f ms (%.1fx speedup)\n",
            tot_xp_ms, tot_gt_ms, tot_gt_ms / tot_xp_ms);

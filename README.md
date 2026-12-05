@@ -40,18 +40,29 @@ a stricter (slower) variant: at N = 1M, beta = 4 it gives `F = -8.0060` in
 22.3 ms, versus 5.0 ms for the default. Both agree with brute force; the default
 is the recommended one.
 
-## A separate bug, still open
+## The vector accumulator bug, also fixed
 
-In the L2 chunk fallback the vector accumulator is updated with
+In the L2 chunk fallback the vector accumulator was updated with
 `hm->l2_sc[g]` but without the weight `w`:
 
 ```c
 else{float w=expf(s-m);avx2_accum_i8(acc,&hm->l2_i8[g*64],hm->l2_sc[g]); ...}
 ```
 
-This biases `Q_next` (the returned vector), not `F`/`<E>`/`S`, which use the
-separate `l`/`esum` sums. It is left as is here because it is a different fix;
-the oracle result above is unaffected.
+This biased `Q_next` (the returned vector). Measured against the exact
+brute-force weighted mean (`Qnext_cos(XP,GT)`), smoke before the fix:
+0.31318, 0.36626, 0.08356, and the attractor cosine diverged
+(`XPv4=0.01678` vs `GT=0.55761`). With `w*hm->l2_sc[g]`:
+
+| N | step | Qnext_cos(XP,GT) | cos_Attractor XPv4 / GT |
+|---|---:|---:|---:|
+| 8,192 | 1 | **1.00000** | 0.55806 / 0.55761 |
+| 8,192 | 3 | **1.00000** | 0.21638 / 0.21669 |
+| 1M | 1 | **1.00000** | 0.59270 / 0.59269 |
+| 1M | 5 | **1.00000** | 0.27902 / 0.27915 |
+
+So the returned state now matches the exact weighted mean, and the attractor
+trajectory follows the ground truth.
 
 ## Honest caveats
 
